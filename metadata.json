@@ -1,0 +1,6 @@
+{
+  "name": "Majedify",
+  "description": "XML Preset Hub for sharing Alight Motion video editing projects, video previews, XML downloads, and project import links.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
