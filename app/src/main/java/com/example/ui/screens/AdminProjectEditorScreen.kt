@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,10 +20,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -35,24 +36,28 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.data.model.Project
 import com.example.data.model.ProjectDraft
-import com.example.data.model.ProjectDto
 import com.example.ui.components.CategoryFilterChip
 import com.example.ui.components.GlassSurface
 import com.example.ui.components.GradientActionButton
+import com.example.ui.components.ProjectThumbnailImage
 import com.example.ui.i18n.AppStrings
 import com.example.ui.theme.BrightCyan
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.GlassBorderSubtle
 import com.example.ui.theme.MajedifyGradients
 import com.example.ui.theme.SoftLavender
+import com.example.ui.theme.SuccessEmerald
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
@@ -60,11 +65,10 @@ import com.example.ui.viewmodel.MajedifyUiState
 
 @Composable
 fun AdminProjectEditorScreen(
-  existingProject: ProjectDto?,
+  existingProject: Project?,
   uiState: MajedifyUiState,
-  onUploadXml: (android.net.Uri, (String, String) -> Unit) -> Unit,
-  onUploadThumbnail: (android.net.Uri, (String) -> Unit) -> Unit,
-  onUploadVideo: (android.net.Uri, (String) -> Unit) -> Unit,
+  onPickXml: (android.net.Uri, (fileName: String, content: String, sizeBytes: Long) -> Unit) -> Unit,
+  onPickThumbnail: (android.net.Uri, (base64: String) -> Unit) -> Unit,
   onSave: (ProjectDraft) -> Unit,
   onBack: () -> Unit,
   modifier: Modifier = Modifier,
@@ -77,41 +81,40 @@ fun AdminProjectEditorScreen(
     mutableStateOf(existingProject?.categorySlug ?: "shake-effect")
   }
   var thumbnailUrl by remember(existingProject?.id) { mutableStateOf(existingProject?.thumbnailUrl.orEmpty()) }
+  var thumbnailBase64 by remember(existingProject?.id) { mutableStateOf(existingProject?.thumbnailBase64.orEmpty()) }
   var previewVideoUrl by remember(existingProject?.id) { mutableStateOf(existingProject?.previewVideoUrl.orEmpty()) }
   var xmlFileUrl by remember(existingProject?.id) { mutableStateOf(existingProject?.xmlFileUrl.orEmpty()) }
   var xmlFileName by remember(existingProject?.id) { mutableStateOf(existingProject?.xmlFileName.orEmpty()) }
+  var hasEmbeddedXml by remember(existingProject?.id) { mutableStateOf(existingProject?.hasEmbeddedXml ?: false) }
+  var pendingXmlContent by remember(existingProject?.id) { mutableStateOf<String?>(null) }
+  var pendingXmlSize by remember(existingProject?.id) { mutableLongStateOf(0L) }
   var alightMotionUrl by remember(existingProject?.id) { mutableStateOf(existingProject?.alightMotionUrl.orEmpty()) }
-  var isFeatured by remember(existingProject?.id) { mutableStateOf(existingProject?.isFeatured ?: false) }
-  var isTrending by remember(existingProject?.id) { mutableStateOf(existingProject?.isTrending ?: false) }
-  var isPublished by remember(existingProject?.id) { mutableStateOf(existingProject?.isPublished ?: true) }
+  var featured by remember(existingProject?.id) { mutableStateOf(existingProject?.featured ?: false) }
+  var trending by remember(existingProject?.id) { mutableStateOf(existingProject?.trending ?: false) }
+  var published by remember(existingProject?.id) { mutableStateOf(existingProject?.published ?: true) }
 
-  // Zero-permission SAF picker for XML files
+  // Zero-permission SAF picker for real .xml preset files (stored directly in Firestore!)
   val xmlPicker = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenDocument(),
   ) { uri ->
     if (uri != null) {
-      onUploadXml(uri) { url, fileName ->
-        xmlFileUrl = url
+      onPickXml(uri) { fileName, content, sizeBytes ->
         xmlFileName = fileName
+        pendingXmlContent = content
+        pendingXmlSize = sizeBytes
+        hasEmbeddedXml = true
       }
     }
   }
 
-  // Zero-permission Android Photo Picker for thumbnails
+  // Zero-permission Android Photo Picker for thumbnails (compressed & stored in Firestore!)
   val thumbPicker = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.PickVisualMedia(),
   ) { uri ->
     if (uri != null) {
-      onUploadThumbnail(uri) { url -> thumbnailUrl = url }
-    }
-  }
-
-  // Zero-permission Android Photo Picker for preview videos
-  val videoPicker = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.PickVisualMedia(),
-  ) { uri ->
-    if (uri != null) {
-      onUploadVideo(uri) { url -> previewVideoUrl = url }
+      onPickThumbnail(uri) { base64 ->
+        thumbnailBase64 = base64
+      }
     }
   }
 
@@ -136,12 +139,12 @@ fun AdminProjectEditorScreen(
       }
     }
 
-    if (uiState.isUploadingMedia) {
+    if (uiState.isProcessingMedia) {
       item {
         GlassSurface(modifier = Modifier.fillMaxWidth(), cornerRadius = 16) {
           Column(modifier = Modifier.padding(14.dp)) {
             Text(
-              text = uiState.uploadStatusLabel ?: strings.uploading,
+              text = uiState.mediaStatusLabel ?: strings.uploading,
               style = MaterialTheme.typography.labelLarge,
               color = BrightCyan,
             )
@@ -182,65 +185,80 @@ fun AdminProjectEditorScreen(
       }
     }
 
-    // Media & XML Uploads
+    // Real XML Upload & Thumbnail Picker
     item {
       GlassSurface(modifier = Modifier.fillMaxWidth(), cornerRadius = 20) {
         Column(
           modifier = Modifier.padding(16.dp),
           verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-          EditorField(xmlFileUrl, { xmlFileUrl = it }, strings.fieldXmlUrl, "editor_xml_input")
           OutlinedButton(
             onClick = { xmlPicker.launch(arrayOf("application/xml", "text/xml", "*/*")) },
-            enabled = !uiState.isUploadingMedia,
+            enabled = !uiState.isProcessingMedia,
             shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth().testTag("editor_upload_xml_button"),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("editor_upload_xml_button"),
           ) {
             Icon(Icons.Filled.CloudUpload, contentDescription = null, tint = BrightCyan)
             Spacer(modifier = Modifier.width(8.dp))
             Text(strings.uploadXmlBtn, color = BrightCyan)
           }
 
-          EditorField(thumbnailUrl, { thumbnailUrl = it }, strings.fieldThumbUrl, "editor_thumb_input")
+          if (pendingXmlContent != null || (hasEmbeddedXml && xmlFileName.isNotBlank())) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = SuccessEmerald)
+              Spacer(modifier = Modifier.width(8.dp))
+              Text(
+                text = if (pendingXmlSize > 0) "$xmlFileName (${pendingXmlSize / 1024} KB)" else xmlFileName,
+                style = MaterialTheme.typography.bodySmall,
+                color = SuccessEmerald,
+              )
+            }
+          }
+
+          EditorField(xmlFileUrl, { xmlFileUrl = it }, strings.fieldXmlUrl, "editor_xml_input")
+
           OutlinedButton(
             onClick = {
               thumbPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             },
-            enabled = !uiState.isUploadingMedia,
+            enabled = !uiState.isProcessingMedia,
             shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth().testTag("editor_upload_thumb_button"),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("editor_upload_thumb_button"),
           ) {
             Icon(Icons.Filled.Image, contentDescription = null, tint = SoftLavender)
             Spacer(modifier = Modifier.width(8.dp))
             Text(strings.uploadThumbBtn, color = SoftLavender)
           }
 
-          EditorField(previewVideoUrl, { previewVideoUrl = it }, strings.fieldVideoUrl, "editor_video_input")
-          OutlinedButton(
-            onClick = {
-              videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-            },
-            enabled = !uiState.isUploadingMedia,
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth().testTag("editor_upload_video_button"),
-          ) {
-            Icon(Icons.Filled.VideoFile, contentDescription = null, tint = SoftLavender)
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(strings.uploadVideoBtn, color = SoftLavender)
+          if (thumbnailBase64.isNotBlank() || thumbnailUrl.isNotBlank()) {
+            ProjectThumbnailImage(
+              thumbnailUrl = thumbnailUrl,
+              thumbnailBase64 = thumbnailBase64,
+              contentDescription = title,
+              modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(12.dp)),
+            )
           }
 
+          EditorField(thumbnailUrl, { thumbnailUrl = it }, strings.fieldThumbUrl, "editor_thumb_input")
+          EditorField(previewVideoUrl, { previewVideoUrl = it }, strings.fieldVideoUrl, "editor_video_input")
           EditorField(alightMotionUrl, { alightMotionUrl = it }, strings.fieldAlightUrl, "editor_am_input")
         }
       }
     }
 
-    // Publishing Flags
     item {
       GlassSurface(modifier = Modifier.fillMaxWidth(), cornerRadius = 20) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          FlagRow(strings.switchPublished, isPublished) { isPublished = it }
-          FlagRow(strings.switchFeatured, isFeatured) { isFeatured = it }
-          FlagRow(strings.switchTrending, isTrending) { isTrending = it }
+          FlagRow(strings.switchPublished, published) { published = it }
+          FlagRow(strings.switchFeatured, featured) { featured = it }
+          FlagRow(strings.switchTrending, trending) { trending = it }
         }
       }
     }
@@ -250,7 +268,7 @@ fun AdminProjectEditorScreen(
         text = if (uiState.isSavingProject) strings.uploading else strings.save,
         icon = Icons.Filled.Save,
         brush = MajedifyGradients.primaryAccent,
-        enabled = !uiState.isSavingProject && !uiState.isUploadingMedia && title.isNotBlank(),
+        enabled = !uiState.isSavingProject && !uiState.isProcessingMedia && title.isNotBlank(),
         onClick = {
           onSave(
             ProjectDraft(
@@ -259,13 +277,17 @@ fun AdminProjectEditorScreen(
               description = description,
               categorySlug = categorySlug,
               thumbnailUrl = thumbnailUrl,
+              thumbnailBase64 = thumbnailBase64,
               previewVideoUrl = previewVideoUrl,
               xmlFileUrl = xmlFileUrl,
               xmlFileName = xmlFileName,
+              hasEmbeddedXml = hasEmbeddedXml,
+              pendingXmlContent = pendingXmlContent,
+              pendingXmlSizeBytes = pendingXmlSize,
               alightMotionUrl = alightMotionUrl,
-              isFeatured = isFeatured,
-              isTrending = isTrending,
-              isPublished = isPublished,
+              featured = featured,
+              trending = trending,
+              published = published,
             ),
           )
         },

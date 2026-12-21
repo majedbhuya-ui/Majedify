@@ -1,0 +1,195 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Single authorized admin verified via email_verified flag (prevents email spoofing)
+    function isAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email.lower() == 'majedbhuya@gmail.com';
+    }
+
+    function isValidCategorySlug(slug) {
+      return slug in [
+        'shake-effect',
+        'velocity',
+        'lyrics',
+        'trending',
+        'presets',
+        'transitions',
+        'other-effects'
+      ];
+    }
+
+    function isOptionalSafeUrl(data, field, maxLen) {
+      return !(field in data) ||
+        (data[field] is string &&
+         data[field].size() <= maxLen &&
+         (data[field].size() == 0 || data[field].matches('^https://.*')));
+    }
+
+    function isValidProject(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.description is string && data.description.size() <= 2000 &&
+        data.categorySlug is string && isValidCategorySlug(data.categorySlug) &&
+        isOptionalSafeUrl(data, 'thumbnailUrl', 2000) &&
+        (!('thumbnailBase64' in data) || (data.thumbnailBase64 is string && data.thumbnailBase64.size() <= 300000)) &&
+        isOptionalSafeUrl(data, 'previewVideoUrl', 1000) &&
+        isOptionalSafeUrl(data, 'xmlFileUrl', 1000) &&
+        (!('xmlFileName' in data) || (data.xmlFileName is string && data.xmlFileName.size() <= 180)) &&
+        (!('hasEmbeddedXml' in data) || data.hasEmbeddedXml is bool) &&
+        isOptionalSafeUrl(data, 'alightMotionUrl', 1000) &&
+        data.featured is bool &&
+        data.trending is bool &&
+        data.published is bool &&
+        data.downloadCount is int && data.downloadCount >= 0 &&
+        data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidProjectXml(data) {
+      return data.xmlContent is string && data.xmlContent.size() >= 1 && data.xmlContent.size() <= 720000 &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
+        data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 750000 &&
+        data.published is bool &&
+        data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidFavourite(data, expectedProjectId) {
+      return data.projectId is string &&
+        data.projectId == expectedProjectId &&
+        isValidId(data.projectId) &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidDownloadEvent(data) {
+      return data.projectId is string && isValidId(data.projectId) &&
+        data.categorySlug is string && isValidCategorySlug(data.categorySlug) &&
+        data.downloadType in ['xml', 'alight_motion'] &&
+        data.userId is string && data.userId == request.auth.uid &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    // ---------------- Projects ----------------
+    match /projects/{projectId} {
+      allow list: if isSignedIn() && (existing().published == true || isAdmin());
+      allow get: if isSignedIn() && isValidId(projectId) && (existing().published == true || isAdmin());
+
+      allow create: if isAdmin() &&
+        isValidId(projectId) &&
+        incoming().keys().hasAll(['title', 'description', 'categorySlug', 'featured', 'trending', 'published', 'downloadCount', 'authorUid', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'title', 'description', 'categorySlug',
+          'thumbnailUrl', 'thumbnailBase64',
+          'previewVideoUrl', 'xmlFileUrl', 'xmlFileName', 'hasEmbeddedXml',
+          'alightMotionUrl',
+          'featured', 'trending', 'published',
+          'downloadCount', 'authorUid', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().authorUid == request.auth.uid &&
+        isValidProject(incoming());
+
+      allow update: if isSignedIn() &&
+        isValidId(projectId) &&
+        isValidProject(incoming()) && (
+          // Tier 1: Admin edits project metadata (immutable authorUid & createdAt)
+          (isAdmin() &&
+            incoming().authorUid == existing().authorUid &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'description', 'categorySlug',
+              'thumbnailUrl', 'thumbnailBase64',
+              'previewVideoUrl', 'xmlFileUrl', 'xmlFileName', 'hasEmbeddedXml',
+              'alightMotionUrl',
+              'featured', 'trending', 'published', 'updatedAt'
+            ])) ||
+          // Tier 2: Signed-in viewer atomically increments downloadCount by +1
+          (isSignedIn() &&
+            existing().published == true &&
+            incoming().authorUid == existing().authorUid &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().downloadCount == existing().downloadCount + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['downloadCount', 'updatedAt']))
+        );
+
+      allow delete: if isAdmin() && isValidId(projectId);
+    }
+
+    // ---------------- Embedded XML Files ----------------
+    match /project_xmls/{projectId} {
+      allow get: if isSignedIn() && isValidId(projectId) && (existing().published == true || isAdmin());
+
+      allow create: if isAdmin() &&
+        isValidId(projectId) &&
+        incoming().keys().hasAll(['xmlContent', 'fileName', 'sizeBytes', 'published', 'authorUid', 'updatedAt']) &&
+        incoming().keys().hasOnly(['xmlContent', 'fileName', 'sizeBytes', 'published', 'authorUid', 'updatedAt']) &&
+        incoming().authorUid == request.auth.uid &&
+        isValidProjectXml(incoming());
+
+      allow update: if isAdmin() &&
+        isValidId(projectId) &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['xmlContent', 'fileName', 'sizeBytes', 'published', 'updatedAt']) &&
+        isValidProjectXml(incoming());
+
+      allow delete: if isAdmin() && isValidId(projectId);
+    }
+
+    // ---------------- Per-User Favourites ----------------
+    match /users/{userId}/favourites/{projectId} {
+      allow list: if isSignedIn() && request.auth.uid == userId;
+      allow get: if isSignedIn() && request.auth.uid == userId && isValidId(projectId);
+
+      allow create: if isSignedIn() &&
+        request.auth.uid == userId &&
+        isValidId(projectId) &&
+        incoming().keys().hasAll(['projectId', 'createdAt']) &&
+        incoming().keys().hasOnly(['projectId', 'createdAt']) &&
+        isValidFavourite(incoming(), projectId);
+
+      allow update: if isSignedIn() &&
+        request.auth.uid == userId &&
+        isValidId(projectId) &&
+        incoming().projectId == existing().projectId &&
+        incoming().createdAt == existing().createdAt &&
+        isValidFavourite(incoming(), projectId);
+
+      allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(projectId);
+    }
+
+    // ---------------- Download Analytics ----------------
+    match /download_events/{eventId} {
+      allow get, list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+        isValidId(eventId) &&
+        incoming().keys().hasAll(['projectId', 'categorySlug', 'downloadType', 'userId', 'createdAt']) &&
+        incoming().keys().hasOnly(['projectId', 'categorySlug', 'downloadType', 'userId', 'createdAt']) &&
+        isValidDownloadEvent(incoming());
+
+      allow update, delete: if false;
+    }
+  }
+}

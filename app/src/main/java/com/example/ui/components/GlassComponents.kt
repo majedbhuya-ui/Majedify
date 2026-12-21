@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.graphics.BitmapFactory
+import android.util.Base64
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -22,7 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
@@ -31,25 +33,26 @@ import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -61,8 +64,8 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.AppLanguage
-import com.example.data.model.CategoryDto
-import com.example.data.model.ProjectDto
+import com.example.data.model.CategoryItem
+import com.example.data.model.Project
 import com.example.ui.i18n.Strings
 import com.example.ui.theme.BrightCyan
 import com.example.ui.theme.DeepPlum
@@ -99,12 +102,57 @@ fun GlassSurface(
 }
 
 @Composable
+fun ProjectThumbnailImage(
+  thumbnailUrl: String,
+  thumbnailBase64: String,
+  contentDescription: String,
+  modifier: Modifier = Modifier,
+) {
+  val decodedBitmap = remember(thumbnailBase64) {
+    if (thumbnailBase64.isBlank()) {
+      null
+    } else {
+      runCatching {
+        val bytes = Base64.decode(thumbnailBase64, Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+      }.getOrNull()
+    }
+  }
+
+  when {
+    decodedBitmap != null -> {
+      Image(
+        bitmap = decodedBitmap,
+        contentDescription = contentDescription,
+        contentScale = ContentScale.Crop,
+        modifier = modifier,
+      )
+    }
+    thumbnailUrl.isNotBlank() -> {
+      AsyncImage(
+        model = thumbnailUrl,
+        contentDescription = contentDescription,
+        contentScale = ContentScale.Crop,
+        modifier = modifier,
+      )
+    }
+    else -> {
+      Image(
+        painter = painterResource(id = R.drawable.img_hero_preset_hub_1797857434950),
+        contentDescription = contentDescription,
+        contentScale = ContentScale.Crop,
+        modifier = modifier,
+      )
+    }
+  }
+}
+
+@Composable
 fun BrandHeaderBar(
   strings: Strings,
   language: AppLanguage,
-  isAdminSignedIn: Boolean,
   onToggleLanguage: () -> Unit,
-  onAdminClick: () -> Unit,
+  onSignOutClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   Row(
@@ -167,14 +215,14 @@ fun BrandHeaderBar(
       }
       Spacer(modifier = Modifier.width(4.dp))
       IconButton(
-        onClick = onAdminClick,
-        modifier = Modifier.testTag("header_admin_button"),
+        onClick = onSignOutClick,
+        modifier = Modifier.testTag("header_sign_out_button"),
       ) {
         Icon(
-          imageVector = Icons.Rounded.AdminPanelSettings,
-          contentDescription = strings.navAdmin,
-          tint = if (isAdminSignedIn) BrightCyan else TextSecondary,
-          modifier = Modifier.size(24.dp),
+          imageVector = Icons.AutoMirrored.Filled.Logout,
+          contentDescription = strings.signOutBtn,
+          tint = TextSecondary,
+          modifier = Modifier.size(22.dp),
         )
       }
     }
@@ -314,8 +362,8 @@ fun GradientActionButton(
 
 @Composable
 fun ProjectCard(
-  project: ProjectDto,
-  category: CategoryDto?,
+  project: Project,
+  category: CategoryItem?,
   language: AppLanguage,
   isFavourite: Boolean,
   strings: Strings,
@@ -338,23 +386,13 @@ fun ProjectCard(
           .aspectRatio(if (compact) 16f / 10f else 16f / 9f)
           .background(DeepPlum),
       ) {
-        if (project.thumbnailUrl.isNotBlank()) {
-          AsyncImage(
-            model = project.thumbnailUrl,
-            contentDescription = project.title,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-          )
-        } else {
-          Image(
-            painter = painterResource(id = R.drawable.img_hero_preset_hub_1797857434950),
-            contentDescription = project.title,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-          )
-        }
+        ProjectThumbnailImage(
+          thumbnailUrl = project.thumbnailUrl,
+          thumbnailBase64 = project.thumbnailBase64,
+          contentDescription = project.title,
+          modifier = Modifier.fillMaxSize(),
+        )
 
-        // Scrim gradient for legibility
         Box(
           modifier = Modifier
             .fillMaxSize()
@@ -365,22 +403,20 @@ fun ProjectCard(
             ),
         )
 
-        // Badges top-left
         Row(
           modifier = Modifier
             .align(Alignment.TopStart)
             .padding(10.dp),
           horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-          if (project.isFeatured) {
+          if (project.featured) {
             BadgePill(text = strings.featuredBadge, color = ElectricViolet, icon = Icons.Filled.Star)
           }
-          if (project.isTrending) {
+          if (project.trending) {
             BadgePill(text = strings.trendingBadge, color = TrendingAmber, icon = Icons.Filled.LocalFireDepartment)
           }
         }
 
-        // Favourite icon button top-right (48dp touch target)
         IconButton(
           onClick = onToggleFavourite,
           modifier = Modifier
@@ -404,7 +440,6 @@ fun ProjectCard(
           }
         }
 
-        // Play indicator if preview video present
         if (project.previewVideoUrl.isNotBlank()) {
           Box(
             modifier = Modifier
@@ -424,7 +459,6 @@ fun ProjectCard(
           }
         }
 
-        // Category badge bottom-left
         Surface(
           shape = RoundedCornerShape(8.dp),
           color = Color(0xCC0B0617),
@@ -482,7 +516,7 @@ fun ProjectCard(
             )
           }
           Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (project.xmlFileUrl.isNotBlank()) {
+            if (project.hasAnyXml) {
               MiniTag("XML", ElectricViolet)
             }
             if (project.alightMotionUrl.isNotBlank()) {
@@ -592,53 +626,6 @@ fun EmptyStatePanel(
         ) {
           Text(text = actionText, color = Color.White, style = MaterialTheme.typography.labelLarge)
         }
-      }
-    }
-  }
-}
-
-@Composable
-fun SupabaseSetupBanner(
-  strings: Strings,
-  modifier: Modifier = Modifier,
-) {
-  GlassSurface(
-    modifier = modifier.fillMaxWidth(),
-    cornerRadius = 20,
-    borderBrush = Brush.linearGradient(listOf(TrendingAmber.copy(alpha = 0.7f), ElectricViolet.copy(alpha = 0.5f))),
-    fillColor = Color(0xCC1C1229),
-  ) {
-    Row(
-      modifier = Modifier.padding(16.dp),
-      verticalAlignment = Alignment.Top,
-    ) {
-      Box(
-        modifier = Modifier
-          .size(40.dp)
-          .clip(RoundedCornerShape(12.dp))
-          .background(TrendingAmber.copy(alpha = 0.2f)),
-        contentAlignment = Alignment.Center,
-      ) {
-        Icon(
-          imageVector = Icons.Filled.CloudOff,
-          contentDescription = null,
-          tint = TrendingAmber,
-          modifier = Modifier.size(22.dp),
-        )
-      }
-      Spacer(modifier = Modifier.width(12.dp))
-      Column {
-        Text(
-          text = strings.setupRequiredTitle,
-          style = MaterialTheme.typography.titleSmall,
-          color = TrendingAmber,
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-          text = strings.setupRequiredBody,
-          style = MaterialTheme.typography.bodySmall,
-          color = TextSecondary,
-        )
       }
     }
   }

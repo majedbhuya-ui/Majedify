@@ -22,9 +22,7 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,7 +47,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.data.model.ProjectDto
+import com.example.data.model.Project
 import com.example.ui.components.BadgePill
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.GlassSurface
@@ -71,14 +69,13 @@ import com.example.ui.viewmodel.MajedifyUiState
 fun AdminDashboardScreen(
   uiState: MajedifyUiState,
   onNewProject: () -> Unit,
-  onEditProject: (ProjectDto) -> Unit,
+  onEditProject: (Project) -> Unit,
   onDeleteProject: (String) -> Unit,
-  onRefresh: () -> Unit,
   onSignOut: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val strings = AppStrings.forLanguage(uiState.language)
-  var pendingDelete by remember { mutableStateOf<ProjectDto?>(null) }
+  var pendingDelete by remember { mutableStateOf<Project?>(null) }
   val stats = uiState.dashboardStats
 
   Scaffold(
@@ -118,25 +115,19 @@ fun AdminDashboardScreen(
               color = TextPrimary,
             )
             Text(
-              text = uiState.adminSession?.email.orEmpty(),
+              text = uiState.userEmail,
               style = MaterialTheme.typography.labelSmall,
               color = BrightCyan,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
             )
           }
-          Row {
-            IconButton(onClick = onRefresh, modifier = Modifier.testTag("admin_refresh_button")) {
-              Icon(Icons.Filled.Refresh, contentDescription = strings.retry, tint = SoftLavender)
-            }
-            IconButton(onClick = onSignOut, modifier = Modifier.testTag("admin_sign_out_button")) {
-              Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = strings.signOutBtn, tint = DangerRed)
-            }
+          IconButton(onClick = onSignOut, modifier = Modifier.testTag("admin_sign_out_button")) {
+            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = strings.signOutBtn, tint = DangerRed)
           }
         }
       }
 
-      // Stats Overview Grid
       item {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
           Row(
@@ -157,7 +148,6 @@ fun AdminDashboardScreen(
         }
       }
 
-      // Downloads by Category Bar Chart (Canvas)
       item {
         GlassSurface(modifier = Modifier.fillMaxWidth(), cornerRadius = 20) {
           Column(modifier = Modifier.padding(16.dp)) {
@@ -213,18 +203,7 @@ fun AdminDashboardScreen(
         }
       }
 
-      if (uiState.isAdminLoading) {
-        item {
-          Box(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(vertical = 32.dp),
-            contentAlignment = Alignment.Center,
-          ) {
-            CircularProgressIndicator(color = BrightCyan)
-          }
-        }
-      } else if (uiState.adminProjects.isEmpty()) {
+      if (uiState.adminProjects.isEmpty()) {
         item {
           EmptyStatePanel(
             title = strings.noProjectsTitle,
@@ -248,8 +227,8 @@ fun AdminDashboardScreen(
                   horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                   BadgePill(
-                    text = if (project.isPublished) strings.publishedBadge else strings.draftBadge,
-                    color = if (project.isPublished) SuccessEmerald else TrendingAmber,
+                    text = if (project.published) strings.publishedBadge else strings.draftBadge,
+                    color = if (project.published) SuccessEmerald else TrendingAmber,
                   )
                   Text(
                     text = uiState.categoryFor(project.categorySlug)?.localizedName(uiState.language)
@@ -324,10 +303,7 @@ private fun StatTile(
   accent: Color,
   modifier: Modifier = Modifier,
 ) {
-  GlassSurface(
-    modifier = modifier,
-    cornerRadius = 16,
-  ) {
+  GlassSurface(modifier = modifier, cornerRadius = 16) {
     Column(modifier = Modifier.padding(14.dp)) {
       Box(
         modifier = Modifier

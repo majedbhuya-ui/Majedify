@@ -38,10 +38,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.data.model.ProjectDto
+import com.example.data.model.Project
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.ProjectCard
-import com.example.ui.components.SupabaseSetupBanner
 import com.example.ui.i18n.AppStrings
 import com.example.ui.theme.MajedifyGradients
 import com.example.ui.theme.TextPrimary
@@ -52,7 +51,7 @@ import com.example.ui.viewmodel.MajedifyUiState
 fun CategoriesScreen(
   uiState: MajedifyUiState,
   onSelectCategory: (String?) -> Unit,
-  onProjectClick: (ProjectDto) -> Unit,
+  onProjectClick: (Project) -> Unit,
   onToggleFavourite: (String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -85,7 +84,6 @@ fun CategoriesScreen(
       )
     }
 
-    // 2-column vibrant glass category grid
     item {
       val rows = uiState.categories.chunked(2)
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -163,11 +161,7 @@ fun CategoriesScreen(
       }
     }
 
-    if (!uiState.isSupabaseConfigured) {
-      item {
-        SupabaseSetupBanner(strings = strings)
-      }
-    } else if (categoryProjects.isEmpty()) {
+    if (categoryProjects.isEmpty()) {
       item {
         EmptyStatePanel(
           title = strings.noProjectsTitle,

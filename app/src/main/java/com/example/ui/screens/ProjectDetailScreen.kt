@@ -4,7 +4,6 @@ import android.net.Uri
 import android.widget.MediaController
 import android.widget.VideoView
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -40,7 +39,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -52,21 +50,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import coil.compose.AsyncImage
-import com.example.R
 import com.example.data.model.DownloadState
-import com.example.data.model.ProjectDto
+import com.example.data.model.Project
 import com.example.ui.components.BadgePill
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.GlassSurface
 import com.example.ui.components.GradientActionButton
+import com.example.ui.components.ProjectThumbnailImage
 import com.example.ui.i18n.AppStrings
 import com.example.ui.theme.BrightCyan
 import com.example.ui.theme.DeepPlum
@@ -86,12 +81,12 @@ import com.example.util.XmlDownloader
 
 @Composable
 fun ProjectDetailScreen(
-  project: ProjectDto?,
+  project: Project?,
   uiState: MajedifyUiState,
   onBack: () -> Unit,
   onToggleFavourite: (String) -> Unit,
-  onDownloadXml: (ProjectDto) -> Unit,
-  onOpenAlightMotion: (ProjectDto) -> Unit,
+  onDownloadXml: (Project) -> Unit,
+  onOpenAlightMotion: (Project) -> Unit,
   onOpenExternalVideo: (String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -134,7 +129,6 @@ fun ProjectDetailScreen(
     contentPadding = PaddingValues(bottom = 36.dp),
     verticalArrangement = Arrangement.spacedBy(16.dp),
   ) {
-    // Top bar overlay + Thumbnail hero
     item {
       Box(
         modifier = Modifier
@@ -142,21 +136,12 @@ fun ProjectDetailScreen(
           .aspectRatio(16f / 10f)
           .background(DeepPlum),
       ) {
-        if (project.thumbnailUrl.isNotBlank()) {
-          AsyncImage(
-            model = project.thumbnailUrl,
-            contentDescription = project.title,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-          )
-        } else {
-          Image(
-            painter = painterResource(id = R.drawable.img_hero_preset_hub_1797857434950),
-            contentDescription = project.title,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-          )
-        }
+        ProjectThumbnailImage(
+          thumbnailUrl = project.thumbnailUrl,
+          thumbnailBase64 = project.thumbnailBase64,
+          contentDescription = project.title,
+          modifier = Modifier.fillMaxSize(),
+        )
 
         Box(
           modifier = Modifier
@@ -236,17 +221,16 @@ fun ProjectDetailScreen(
             text = category?.localizedName(uiState.language) ?: project.categorySlug,
             color = ElectricViolet,
           )
-          if (project.isFeatured) {
+          if (project.featured) {
             BadgePill(text = strings.featuredBadge, color = NeonBlue)
           }
-          if (project.isTrending) {
+          if (project.trending) {
             BadgePill(text = strings.trendingBadge, color = TrendingAmber)
           }
         }
       }
     }
 
-    // Title & Download count
     item {
       Column(modifier = Modifier.padding(horizontal = 16.dp)) {
         Text(
@@ -285,7 +269,6 @@ fun ProjectDetailScreen(
       }
     }
 
-    // Primary Actions: SEPARATE XML Download & Alight Motion Import Link
     item {
       GlassSurface(
         modifier = Modifier
@@ -297,7 +280,7 @@ fun ProjectDetailScreen(
           modifier = Modifier.padding(16.dp),
           verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-          val hasXml = project.xmlFileUrl.isNotBlank()
+          val hasXml = project.hasAnyXml
           val hasAm = project.alightMotionUrl.isNotBlank()
 
           GradientActionButton(
@@ -364,7 +347,6 @@ fun ProjectDetailScreen(
       }
     }
 
-    // Preview Video Section
     item {
       Column(modifier = Modifier.padding(horizontal = 16.dp)) {
         Text(
@@ -436,15 +418,13 @@ fun ProjectDetailScreen(
                   .testTag("play_preview_video_button"),
                 contentAlignment = Alignment.Center,
               ) {
-                if (project.thumbnailUrl.isNotBlank()) {
-                  AsyncImage(
-                    model = project.thumbnailUrl,
-                    contentDescription = strings.previewVideoTitle,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                  )
-                  Box(modifier = Modifier.fillMaxSize().background(Color(0x6605030A)))
-                }
+                ProjectThumbnailImage(
+                  thumbnailUrl = project.thumbnailUrl,
+                  thumbnailBase64 = project.thumbnailBase64,
+                  contentDescription = strings.previewVideoTitle,
+                  modifier = Modifier.fillMaxSize(),
+                )
+                Box(modifier = Modifier.fillMaxSize().background(Color(0x6605030A)))
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                   Box(
                     modifier = Modifier
@@ -510,7 +490,6 @@ fun ProjectDetailScreen(
       }
     }
 
-    // Description Section
     item {
       Column(modifier = Modifier.padding(horizontal = 16.dp)) {
         Text(

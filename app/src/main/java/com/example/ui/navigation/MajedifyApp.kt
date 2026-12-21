@@ -34,12 +34,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -47,9 +50,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.data.auth.signOutGoogle
 import com.example.ui.i18n.AppStrings
 import com.example.ui.screens.AdminDashboardScreen
-import com.example.ui.screens.AdminLoginScreen
 import com.example.ui.screens.AdminProjectEditorScreen
 import com.example.ui.screens.CategoriesScreen
 import com.example.ui.screens.FavouritesScreen
@@ -69,7 +72,6 @@ private object Routes {
   const val CATEGORIES = "categories"
   const val FAVOURITES = "favourites"
   const val DETAIL = "detail/{projectId}"
-  const val ADMIN_LOGIN = "admin_login"
   const val ADMIN_DASHBOARD = "admin_dashboard"
   const val ADMIN_EDITOR = "admin_editor?projectId={projectId}"
 
@@ -92,6 +94,9 @@ fun MajedifyApp(viewModel: MajedifyViewModel) {
   val strings = AppStrings.forLanguage(uiState.language)
   val navController = rememberNavController()
   val snackbarHostState = remember { SnackbarHostState() }
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val credentialManager = remember(context) { CredentialManager.create(context) }
 
   LaunchedEffect(Unit) {
     viewModel.messages.collect { msg ->
@@ -102,20 +107,23 @@ fun MajedifyApp(viewModel: MajedifyViewModel) {
   val backStackEntry by navController.currentBackStackEntryAsState()
   val currentRoute = backStackEntry?.destination?.route ?: Routes.HOME
 
-  val adminTabRoute = if (uiState.isAdminSignedIn) Routes.ADMIN_DASHBOARD else Routes.ADMIN_LOGIN
-
-  val navItems = listOf(
-    NavDestination(Routes.HOME, strings.navHome, Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
-    NavDestination(Routes.CATEGORIES, strings.navCategories, Icons.Filled.Category, Icons.Outlined.Category, "nav_categories"),
-    NavDestination(Routes.FAVOURITES, strings.navFavourites, Icons.Filled.Favorite, Icons.Outlined.FavoriteBorder, "nav_favourites"),
-    NavDestination(adminTabRoute, strings.navAdmin, Icons.Filled.AdminPanelSettings, Icons.Outlined.AdminPanelSettings, "nav_admin"),
-  )
+  val navItems = buildList {
+    add(NavDestination(Routes.HOME, strings.navHome, Icons.Filled.Home, Icons.Outlined.Home, "nav_home"))
+    add(NavDestination(Routes.CATEGORIES, strings.navCategories, Icons.Filled.Category, Icons.Outlined.Category, "nav_categories"))
+    add(NavDestination(Routes.FAVOURITES, strings.navFavourites, Icons.Filled.Favorite, Icons.Outlined.FavoriteBorder, "nav_favourites"))
+    if (uiState.isAdmin) {
+      add(NavDestination(Routes.ADMIN_DASHBOARD, strings.navAdmin, Icons.Filled.AdminPanelSettings, Icons.Outlined.AdminPanelSettings, "nav_admin"))
+    }
+  }
 
   val showTopLevelNav = currentRoute == Routes.HOME ||
     currentRoute == Routes.CATEGORIES ||
     currentRoute == Routes.FAVOURITES ||
-    currentRoute == Routes.ADMIN_DASHBOARD ||
-    currentRoute == Routes.ADMIN_LOGIN
+    currentRoute == Routes.ADMIN_DASHBOARD
+
+  val performSignOut: () -> Unit = {
+    signOutGoogle(credentialManager, scope)
+  }
 
   BoxWithConstraints(
     modifier = Modifier
@@ -135,8 +143,7 @@ fun MajedifyApp(viewModel: MajedifyViewModel) {
             contentColor = TextPrimary,
           ) {
             navItems.forEach { item ->
-              val selected = currentRoute == item.route ||
-                (item.testTag == "nav_admin" && (currentRoute == Routes.ADMIN_LOGIN || currentRoute == Routes.ADMIN_DASHBOARD))
+              val selected = currentRoute == item.route
               NavigationBarItem(
                 selected = selected,
                 onClick = {
@@ -180,8 +187,7 @@ fun MajedifyApp(viewModel: MajedifyViewModel) {
             contentColor = TextPrimary,
           ) {
             navItems.forEach { item ->
-              val selected = currentRoute == item.route ||
-                (item.testTag == "nav_admin" && (currentRoute == Routes.ADMIN_LOGIN || currentRoute == Routes.ADMIN_DASHBOARD))
+              val selected = currentRoute == item.route
               NavigationRailItem(
                 selected = selected,
                 onClick = {
@@ -230,13 +236,15 @@ fun MajedifyApp(viewModel: MajedifyViewModel) {
               HomeScreen(
                 uiState = uiState,
                 onToggleLanguage = viewModel::toggleLanguage,
-                onAdminClick = { navController.navigate(adminTabRoute) },
+                onSignOut = performSignOut,
                 onSearchChange = viewModel::updateSearchQuery,
                 onSelectCategory = viewModel::selectCategory,
                 onSeeAllCategories = { navController.navigate(Routes.CATEGORIES) },
                 onProjectClick = { navController.navigate(Routes.detail(it.id)) },
                 onToggleFavourite = viewModel::toggleFavourite,
-                onRefresh = { viewModel.refreshPublicCatalog(initial = false) },
+                onOpenAdmin = {
+                  if (uiState.isAdmin) navController.navigate(Routes.ADMIN_DASHBOARD)
+                },
               )
             }
 
@@ -275,41 +283,14 @@ fun MajedifyApp(viewModel: MajedifyViewModel) {
               )
             }
 
-            composable(Routes.ADMIN_LOGIN) {
-              AdminLoginScreen(
-                uiState = uiState,
-                authorizedAdminEmail = viewModel.repository.authorizedAdminEmail,
-                onSignIn = { email, password ->
-                  viewModel.signInAdmin(email, password) {
-                    navController.navigate(Routes.ADMIN_DASHBOARD) {
-                      popUpTo(Routes.ADMIN_LOGIN) { inclusive = true }
-                    }
-                  }
-                },
-                onBack = { navController.popBackStack() },
-              )
-            }
-
             composable(Routes.ADMIN_DASHBOARD) {
-              if (!uiState.isAdminSignedIn) {
-                LaunchedEffect(Unit) {
-                  navController.navigate(Routes.ADMIN_LOGIN) {
-                    popUpTo(Routes.ADMIN_DASHBOARD) { inclusive = true }
-                  }
-                }
-              } else {
+              if (uiState.isAdmin) {
                 AdminDashboardScreen(
                   uiState = uiState,
                   onNewProject = { navController.navigate(Routes.adminEditor(null)) },
                   onEditProject = { navController.navigate(Routes.adminEditor(it.id)) },
                   onDeleteProject = viewModel::deleteProject,
-                  onRefresh = viewModel::refreshAdminDashboard,
-                  onSignOut = {
-                    viewModel.signOutAdmin()
-                    navController.navigate(Routes.HOME) {
-                      popUpTo(Routes.HOME) { inclusive = true }
-                    }
-                  },
+                  onSignOut = performSignOut,
                 )
               }
             }
@@ -324,21 +305,22 @@ fun MajedifyApp(viewModel: MajedifyViewModel) {
                 },
               ),
             ) { entry ->
-              val projectId = entry.arguments?.getString("projectId")
-              val existing = if (!projectId.isNullOrBlank()) viewModel.findProject(projectId) else null
-              AdminProjectEditorScreen(
-                existingProject = existing,
-                uiState = uiState,
-                onUploadXml = viewModel::uploadXml,
-                onUploadThumbnail = viewModel::uploadThumbnail,
-                onUploadVideo = viewModel::uploadVideo,
-                onSave = { draft ->
-                  viewModel.saveProject(draft) {
-                    navController.popBackStack()
-                  }
-                },
-                onBack = { navController.popBackStack() },
-              )
+              if (uiState.isAdmin) {
+                val projectId = entry.arguments?.getString("projectId")
+                val existing = if (!projectId.isNullOrBlank()) viewModel.findProject(projectId) else null
+                AdminProjectEditorScreen(
+                  existingProject = existing,
+                  uiState = uiState,
+                  onPickXml = viewModel::pickXmlFile,
+                  onPickThumbnail = viewModel::pickThumbnailImage,
+                  onSave = { draft ->
+                    viewModel.saveProject(draft) {
+                      navController.popBackStack()
+                    }
+                  },
+                  onBack = { navController.popBackStack() },
+                )
+              }
             }
           }
         }

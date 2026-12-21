@@ -23,11 +23,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LocalFireDepartment
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -37,20 +35,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.model.ProjectDto
+import com.example.data.model.Project
 import com.example.ui.components.BrandHeaderBar
 import com.example.ui.components.CategoryFilterChip
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.GlassSearchBar
 import com.example.ui.components.GlassSurface
 import com.example.ui.components.ProjectCard
-import com.example.ui.components.SupabaseSetupBanner
 import com.example.ui.i18n.AppStrings
 import com.example.ui.theme.BrightCyan
 import com.example.ui.theme.ElectricViolet
@@ -65,13 +63,13 @@ import com.example.ui.viewmodel.MajedifyUiState
 fun HomeScreen(
   uiState: MajedifyUiState,
   onToggleLanguage: () -> Unit,
-  onAdminClick: () -> Unit,
+  onSignOut: () -> Unit,
   onSearchChange: (String) -> Unit,
   onSelectCategory: (String?) -> Unit,
   onSeeAllCategories: () -> Unit,
-  onProjectClick: (ProjectDto) -> Unit,
+  onProjectClick: (Project) -> Unit,
   onToggleFavourite: (String) -> Unit,
-  onRefresh: () -> Unit,
+  onOpenAdmin: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val strings = AppStrings.forLanguage(uiState.language)
@@ -88,13 +86,11 @@ fun HomeScreen(
       BrandHeaderBar(
         strings = strings,
         language = uiState.language,
-        isAdminSignedIn = uiState.isAdminSignedIn,
         onToggleLanguage = onToggleLanguage,
-        onAdminClick = onAdminClick,
+        onSignOutClick = onSignOut,
       )
     }
 
-    // Hero Showcase Banner
     item {
       Box(
         modifier = Modifier
@@ -147,45 +143,15 @@ fun HomeScreen(
       }
     }
 
-    // Search bar
     item {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        GlassSearchBar(
-          query = uiState.searchQuery,
-          hint = strings.searchHint,
-          onQueryChange = onSearchChange,
-          modifier = Modifier.weight(1f),
-        )
-        if (uiState.isSupabaseConfigured) {
-          Spacer(modifier = Modifier.width(4.dp))
-          IconButton(
-            onClick = onRefresh,
-            modifier = Modifier.testTag("refresh_projects_button"),
-          ) {
-            if (uiState.isRefreshing) {
-              CircularProgressIndicator(
-                color = BrightCyan,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(20.dp),
-              )
-            } else {
-              Icon(
-                imageVector = Icons.Filled.Refresh,
-                contentDescription = strings.retry,
-                tint = SoftLavender,
-              )
-            }
-          }
-        }
-      }
+      GlassSearchBar(
+        query = uiState.searchQuery,
+        hint = strings.searchHint,
+        onQueryChange = onSearchChange,
+        modifier = Modifier.padding(horizontal = 16.dp),
+      )
     }
 
-    // Category Quick Strip
     item {
       LazyRow(
         contentPadding = PaddingValues(horizontal = 16.dp),
@@ -212,180 +178,171 @@ fun HomeScreen(
       }
     }
 
-    // Honest Supabase setup banner if credentials are missing
-    if (!uiState.isSupabaseConfigured) {
-      item {
-        SupabaseSetupBanner(
-          strings = strings,
-          modifier = Modifier.padding(horizontal = 16.dp),
-        )
-      }
-    }
-
-    // Loading State
-    if (uiState.isLoading) {
-      item {
-        Box(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 48.dp),
-          contentAlignment = Alignment.Center,
-        ) {
-          CircularProgressIndicator(color = ElectricViolet)
+    when {
+      uiState.isLoading -> {
+        item {
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(vertical = 48.dp),
+            contentAlignment = Alignment.Center,
+          ) {
+            CircularProgressIndicator(color = ElectricViolet)
+          }
         }
       }
-    } else if (uiState.errorMessage != null && uiState.projects.isEmpty()) {
-      item {
-        EmptyStatePanel(
-          title = strings.retry,
-          body = uiState.errorMessage,
-          actionText = strings.retry,
-          onAction = onRefresh,
-          modifier = Modifier.padding(horizontal = 16.dp),
-        )
-      }
-    } else if (uiState.projects.isEmpty()) {
-      item {
-        EmptyStatePanel(
-          title = strings.noProjectsTitle,
-          body = strings.noProjectsBody,
-          modifier = Modifier.padding(horizontal = 16.dp),
-        )
-      }
-    } else if (isFiltering) {
-      // Filtered Search / Category view
-      if (uiState.filteredProjects.isEmpty()) {
+      uiState.errorMessage != null && uiState.projects.isEmpty() -> {
         item {
           EmptyStatePanel(
-            title = strings.noSearchMatches,
-            body = strings.searchHint,
-            actionText = strings.allCategories,
-            onAction = {
-              onSearchChange("")
-              onSelectCategory(null)
-            },
+            title = strings.noProjectsTitle,
+            body = uiState.errorMessage,
             modifier = Modifier.padding(horizontal = 16.dp),
           )
         }
-      } else {
-        items(uiState.filteredProjects, key = { it.id }) { project ->
-          AnimatedVisibility(visible = true, enter = fadeIn()) {
-            ProjectCard(
-              project = project,
-              category = uiState.categoryFor(project.categorySlug),
-              language = uiState.language,
-              isFavourite = project.id in uiState.favouriteIds,
-              strings = strings,
-              onClick = { onProjectClick(project) },
-              onToggleFavourite = { onToggleFavourite(project.id) },
+      }
+      uiState.projects.isEmpty() -> {
+        item {
+          EmptyStatePanel(
+            title = strings.noProjectsTitle,
+            body = strings.noProjectsBody,
+            actionText = if (uiState.isAdmin) strings.newProjectBtn else null,
+            onAction = if (uiState.isAdmin) onOpenAdmin else null,
+            modifier = Modifier.padding(horizontal = 16.dp),
+          )
+        }
+      }
+      isFiltering -> {
+        if (uiState.filteredProjects.isEmpty()) {
+          item {
+            EmptyStatePanel(
+              title = strings.noSearchMatches,
+              body = strings.searchHint,
+              actionText = strings.allCategories,
+              onAction = {
+                onSearchChange("")
+                onSelectCategory(null)
+              },
               modifier = Modifier.padding(horizontal = 16.dp),
             )
           }
-        }
-      }
-    } else {
-      // Featured Projects Rail
-      item {
-        SectionHeader(
-          title = strings.featuredTitle,
-          icon = Icons.Filled.Star,
-          iconTint = ElectricViolet,
-          actionLabel = strings.seeAll,
-          onAction = onSeeAllCategories,
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-        LazyRow(
-          contentPadding = PaddingValues(horizontal = 16.dp),
-          horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-          items(uiState.featuredProjects, key = { "feat_${it.id}" }) { project ->
-            ProjectCard(
-              project = project,
-              category = uiState.categoryFor(project.categorySlug),
-              language = uiState.language,
-              isFavourite = project.id in uiState.favouriteIds,
-              strings = strings,
-              compact = true,
-              onClick = { onProjectClick(project) },
-              onToggleFavourite = { onToggleFavourite(project.id) },
-              modifier = Modifier.width(272.dp),
-            )
+        } else {
+          items(uiState.filteredProjects, key = { it.id }) { project ->
+            AnimatedVisibility(visible = true, enter = fadeIn()) {
+              ProjectCard(
+                project = project,
+                category = uiState.categoryFor(project.categorySlug),
+                language = uiState.language,
+                isFavourite = project.id in uiState.favouriteIds,
+                strings = strings,
+                onClick = { onProjectClick(project) },
+                onToggleFavourite = { onToggleFavourite(project.id) },
+                modifier = Modifier.padding(horizontal = 16.dp),
+              )
+            }
           }
         }
       }
-
-      // Trending Projects Row
-      if (uiState.trendingProjects.isNotEmpty()) {
+      else -> {
         item {
           SectionHeader(
-            title = strings.trendingTitle,
-            icon = Icons.Filled.LocalFireDepartment,
-            iconTint = TrendingAmber,
-            actionLabel = null,
-            onAction = null,
+            title = strings.featuredTitle,
+            icon = Icons.Filled.Star,
+            iconTint = ElectricViolet,
+            actionLabel = strings.seeAll,
+            onAction = onSeeAllCategories,
           )
           Spacer(modifier = Modifier.height(10.dp))
           LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
           ) {
-            items(uiState.trendingProjects, key = { "trend_${it.id}" }) { project ->
-              GlassSurface(
-                modifier = Modifier
-                  .width(204.dp)
-                  .clickable { onProjectClick(project) },
-                cornerRadius = 16,
-              ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                  Text(
-                    text = uiState.categoryFor(project.categorySlug)?.localizedName(uiState.language)
-                      ?: project.categorySlug,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = BrightCyan,
-                    maxLines = 1,
-                  )
-                  Spacer(modifier = Modifier.height(4.dp))
-                  Text(
-                    text = project.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = TextPrimary,
-                    maxLines = 1,
-                  )
-                  Spacer(modifier = Modifier.height(4.dp))
-                  Text(
-                    text = "${project.downloadCount} ${strings.downloadsLabel}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary,
-                  )
+            items(uiState.featuredProjects, key = { "feat_${it.id}" }) { project ->
+              ProjectCard(
+                project = project,
+                category = uiState.categoryFor(project.categorySlug),
+                language = uiState.language,
+                isFavourite = project.id in uiState.favouriteIds,
+                strings = strings,
+                compact = true,
+                onClick = { onProjectClick(project) },
+                onToggleFavourite = { onToggleFavourite(project.id) },
+                modifier = Modifier.width(272.dp),
+              )
+            }
+          }
+        }
+
+        if (uiState.trendingProjects.isNotEmpty()) {
+          item {
+            SectionHeader(
+              title = strings.trendingTitle,
+              icon = Icons.Filled.LocalFireDepartment,
+              iconTint = TrendingAmber,
+              actionLabel = null,
+              onAction = null,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            LazyRow(
+              contentPadding = PaddingValues(horizontal = 16.dp),
+              horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+              items(uiState.trendingProjects, key = { "trend_${it.id}" }) { project ->
+                GlassSurface(
+                  modifier = Modifier
+                    .width(204.dp)
+                    .clickable { onProjectClick(project) },
+                  cornerRadius = 16,
+                ) {
+                  Column(modifier = Modifier.padding(12.dp)) {
+                    Text(
+                      text = uiState.categoryFor(project.categorySlug)?.localizedName(uiState.language)
+                        ?: project.categorySlug,
+                      style = MaterialTheme.typography.labelSmall,
+                      color = BrightCyan,
+                      maxLines = 1,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                      text = project.title,
+                      style = MaterialTheme.typography.titleSmall,
+                      color = TextPrimary,
+                      maxLines = 1,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                      text = "${project.downloadCount} ${strings.downloadsLabel}",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = TextSecondary,
+                    )
+                  }
                 }
               }
             }
           }
         }
-      }
 
-      // Latest Uploads Section
-      item {
-        SectionHeader(
-          title = strings.latestTitle,
-          icon = null,
-          iconTint = BrightCyan,
-          actionLabel = null,
-          onAction = null,
-        )
-      }
+        item {
+          SectionHeader(
+            title = strings.latestTitle,
+            icon = null,
+            iconTint = BrightCyan,
+            actionLabel = null,
+            onAction = null,
+          )
+        }
 
-      items(uiState.projects, key = { "latest_${it.id}" }) { project ->
-        ProjectCard(
-          project = project,
-          category = uiState.categoryFor(project.categorySlug),
-          language = uiState.language,
-          isFavourite = project.id in uiState.favouriteIds,
-          strings = strings,
-          onClick = { onProjectClick(project) },
-          onToggleFavourite = { onToggleFavourite(project.id) },
-          modifier = Modifier.padding(horizontal = 16.dp),
-        )
+        items(uiState.projects, key = { "latest_${it.id}" }) { project ->
+          ProjectCard(
+            project = project,
+            category = uiState.categoryFor(project.categorySlug),
+            language = uiState.language,
+            isFavourite = project.id in uiState.favouriteIds,
+            strings = strings,
+            onClick = { onProjectClick(project) },
+            onToggleFavourite = { onToggleFavourite(project.id) },
+            modifier = Modifier.padding(horizontal = 16.dp),
+          )
+        }
       }
     }
   }
@@ -394,7 +351,7 @@ fun HomeScreen(
 @Composable
 private fun SectionHeader(
   title: String,
-  icon: androidx.compose.ui.graphics.vector.ImageVector?,
+  icon: ImageVector?,
   iconTint: Color,
   actionLabel: String?,
   onAction: (() -> Unit)?,

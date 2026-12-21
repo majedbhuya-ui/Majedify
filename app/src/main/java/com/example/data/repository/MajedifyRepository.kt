@@ -1,471 +1,406 @@
 package com.example.data.repository
 
 import android.content.ContentResolver
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
-import com.example.BuildConfig
-import com.example.data.local.PreferencesStore
-import com.example.data.model.AdminSession
-import com.example.data.model.AuthLoginRequest
-import com.example.data.model.CategoryDto
-import com.example.data.model.DashboardStats
+import android.util.Base64
+import com.example.R
 import com.example.data.model.DefaultCategories
-import com.example.data.model.FavouriteWriteDto
+import com.example.data.model.DownloadEvent
+import com.example.data.model.FavouriteDoc
+import com.example.data.model.MAJEDIFY_ADMIN_EMAIL
+import com.example.data.model.Project
 import com.example.data.model.ProjectDraft
-import com.example.data.model.ProjectDto
-import com.example.data.model.ProjectWriteDto
-import com.example.data.model.RecordDownloadRequest
-import com.example.data.remote.SupabaseApi
-import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import com.example.data.model.ProjectXml
+import com.example.data.remote.OperationType
+import com.example.data.remote.handleFirestoreError
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
-import okhttp3.RequestBody.Companion.toRequestBody
-import retrofit2.Response
-import retrofit2.Retrofit
-import retrofit2.converter.moshi.MoshiConverterFactory
+import java.io.ByteArrayOutputStream
 import java.net.URI
-import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-data class UploadedAsset(
-  val publicUrl: String,
+data class PickedXmlFile(
   val fileName: String,
+  val xmlContent: String,
+  val sizeBytes: Long,
 )
 
 class MajedifyRepository(
-  private val preferencesStore: PreferencesStore,
+  private val db: FirebaseFirestore,
   private val contentResolver: ContentResolver,
+  private val auth: FirebaseAuth = Firebase.auth,
 ) {
-  val supabaseUrl: String = BuildConfig.SUPABASE_URL.trim().trimEnd('/')
-  val supabaseAnonKey: String = BuildConfig.SUPABASE_ANON_KEY.trim()
-  val authorizedAdminEmail: String =
-    BuildConfig.SUPABASE_ADMIN_EMAIL.trim().ifBlank { "majedbhuya@gmail.com" }
-
-  val isConfigured: Boolean =
-    supabaseUrl.startsWith("https://") &&
-      supabaseAnonKey.length > 20 &&
-      !supabaseAnonKey.startsWith("YOUR_")
+  constructor(context: Context) : this(
+    db = FirebaseFirestore.getInstance(
+      context.applicationContext.getString(R.string.firestore_database_id),
+    ),
+    contentResolver = context.applicationContext.contentResolver,
+  )
 
   val okHttpClient: OkHttpClient =
     OkHttpClient.Builder()
       .connectTimeout(20, TimeUnit.SECONDS)
       .readTimeout(60, TimeUnit.SECONDS)
-      .writeTimeout(60, TimeUnit.SECONDS)
       .build()
 
-  private val api: SupabaseApi? =
-    if (isConfigured) {
-      val baseUrl = if (supabaseUrl.endsWith("/")) supabaseUrl else "$supabaseUrl/"
-      val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
-      Retrofit.Builder()
-        .baseUrl(baseUrl)
-        .client(okHttpClient)
-        .addConverterFactory(MoshiConverterFactory.create(moshi))
-        .build()
-        .create(SupabaseApi::class.java)
-    } else {
-      null
-    }
+  private fun requireUserId(): String =
+    auth.currentUser?.uid
+      ?: throw IllegalStateException("Please sign in with Google first.")
 
-  private fun requireApi(): SupabaseApi =
-    api ?: throw IllegalStateException("Supabase is not configured. Add SUPABASE_URL and SUPABASE_ANON_KEY in AI Studio Secrets.")
-
-  private fun publicBearer(): String = "Bearer $supabaseAnonKey"
-
-  private fun adminBearer(session: AdminSession): String {
-    if (session.isExpired()) {
-      throw IllegalStateException("Admin session expired. Please sign in again.")
-    }
-    return "Bearer ${session.accessToken}"
+  fun isCurrentUserAdmin(): Boolean {
+    val user = auth.currentUser ?: return false
+    return user.isEmailVerified && user.email.equals(MAJEDIFY_ADMIN_EMAIL, ignoreCase = true)
   }
 
-  private fun <T> parseError(response: Response<T>, fallback: String): String {
-    val body = runCatching { response.errorBody()?.string() }.getOrNull().orEmpty()
-    val cleanSnippet = body.take(180).replace("\n", " ").trim()
-    return when {
-      response.code() == 401 -> "Unauthorized (401). Please sign in as the authorized admin."
-      response.code() == 403 -> "Forbidden (403). Admin permission required by Row Level Security."
-      cleanSnippet.isNotBlank() -> "$fallback (${response.code()}): $cleanSnippet"
-      else -> "$fallback (HTTP ${response.code()})"
-    }
-  }
+  // ---------------- Public Real-Time Streams ----------------
 
-  // ---------------- Public Catalog ----------------
+  fun observePublishedProjects(): Flow<List<Project>> =
+    db.collection("projects")
+      .whereEqualTo("published", true)
+      .snapshots()
+      .map { snapshot ->
+        snapshot.toObjects(Project::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+          .sortedByDescending { it.createdAt?.seconds ?: 0L }
+      }
+      .catch { error ->
+        val firestoreError = generateSequence(error) { it.cause }
+          .filterIsInstance<FirebaseFirestoreException>()
+          .firstOrNull()
+        if (firestoreError == null && error is CancellationException) throw error
+        if (auth.currentUser != null) {
+          handleFirestoreError(firestoreError ?: error, OperationType.LIST, "projects")
+        }
+        throw error
+      }
 
-  suspend fun fetchCategories(): Result<List<CategoryDto>> = withContext(Dispatchers.IO) {
-    if (!isConfigured) return@withContext Result.success(DefaultCategories.all)
-    runCatching {
-      val resp = requireApi().getCategories(supabaseAnonKey, publicBearer())
-      if (resp.isSuccessful) {
-        val items = resp.body().orEmpty()
-        if (items.isNotEmpty()) items else DefaultCategories.all
+  fun observeAllProjectsAdmin(): Flow<List<Project>> =
+    db.collection("projects")
+      .snapshots()
+      .map { snapshot ->
+        snapshot.toObjects(Project::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+          .sortedByDescending { it.createdAt?.seconds ?: 0L }
+      }
+      .catch { error ->
+        val firestoreError = generateSequence(error) { it.cause }
+          .filterIsInstance<FirebaseFirestoreException>()
+          .firstOrNull()
+        if (firestoreError == null && error is CancellationException) throw error
+        if (isCurrentUserAdmin()) {
+          handleFirestoreError(firestoreError ?: error, OperationType.LIST, "projects")
+        }
+        throw error
+      }
+
+  fun observeFavourites(userId: String): Flow<Set<String>> =
+    db.collection("users").document(userId).collection("favourites")
+      .snapshots()
+      .map { snapshot ->
+        snapshot.toObjects(FavouriteDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+          .mapNotNull { it.projectId.ifBlank { it.id }.takeIf(String::isNotBlank) }
+          .toSet()
+      }
+      .catch { error ->
+        val firestoreError = generateSequence(error) { it.cause }
+          .filterIsInstance<FirebaseFirestoreException>()
+          .firstOrNull()
+        if (firestoreError == null && error is CancellationException) throw error
+        if (auth.currentUser?.uid == userId) {
+          handleFirestoreError(firestoreError ?: error, OperationType.LIST, "users/$userId/favourites")
+        }
+        throw error
+      }
+
+  fun observeDownloadEventsAdmin(): Flow<List<DownloadEvent>> =
+    db.collection("download_events")
+      .snapshots()
+      .map { snapshot ->
+        snapshot.toObjects(DownloadEvent::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+      }
+      .catch { error ->
+        val firestoreError = generateSequence(error) { it.cause }
+          .filterIsInstance<FirebaseFirestoreException>()
+          .firstOrNull()
+        if (firestoreError == null && error is CancellationException) throw error
+        if (isCurrentUserAdmin()) {
+          handleFirestoreError(firestoreError ?: error, OperationType.LIST, "download_events")
+        }
+        throw error
+      }
+
+  // ---------------- Viewer Mutations ----------------
+
+  suspend fun setFavourite(userId: String, projectId: String, favourite: Boolean): Result<Unit> {
+    val path = "users/$userId/favourites/$projectId"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Account changed; please retry." }
+      require(projectId.isNotBlank()) { "Project ID is required." }
+      val ref = db.collection("users").document(uid).collection("favourites").document(projectId)
+      if (favourite) {
+        ref.set(
+          mapOf(
+            "projectId" to projectId,
+            "createdAt" to FieldValue.serverTimestamp(),
+          ),
+        ).await()
       } else {
-        throw IllegalStateException(parseError(resp, "Failed to load categories"))
+        ref.delete().await()
       }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.WRITE, path)
+      Result.failure(e)
     }
   }
 
-  suspend fun fetchPublishedProjects(): Result<List<ProjectDto>> = withContext(Dispatchers.IO) {
-    if (!isConfigured) return@withContext Result.success(emptyList())
-    runCatching {
-      val resp = requireApi().getPublishedProjects(supabaseAnonKey, publicBearer())
-      if (resp.isSuccessful) {
-        resp.body().orEmpty()
+  suspend fun fetchEmbeddedXml(projectId: String): Result<ProjectXml?> {
+    val path = "project_xmls/$projectId"
+    return try {
+      requireUserId()
+      val snap = db.collection("project_xmls").document(projectId).get().await()
+      if (!snap.exists()) {
+        Result.success(null)
       } else {
-        throw IllegalStateException(parseError(resp, "Failed to load projects"))
+        Result.success(snap.toObject(ProjectXml::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE))
       }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.GET, path)
+      Result.failure(e)
     }
   }
 
-  suspend fun fetchProjectById(projectId: String): Result<ProjectDto?> = withContext(Dispatchers.IO) {
-    if (!isConfigured) return@withContext Result.success(null)
-    runCatching {
-      val resp = requireApi().getProjectById(
-        apiKey = supabaseAnonKey,
-        bearerToken = publicBearer(),
-        idFilter = "eq.$projectId",
+  suspend fun recordDownload(userId: String, project: Project, type: String): Result<Unit> {
+    val projectPath = "projects/${project.id}"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId) { "Account changed; please retry." }
+      val safeType = if (type == "alight_motion") "alight_motion" else "xml"
+      val batch = db.batch()
+      batch.update(
+        db.collection("projects").document(project.id),
+        mapOf(
+          "downloadCount" to FieldValue.increment(1L),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        ),
       )
-      if (resp.isSuccessful) {
-        resp.body()?.firstOrNull()
-      } else {
-        throw IllegalStateException(parseError(resp, "Failed to load project details"))
-      }
-    }
-  }
-
-  // ---------------- Viewer Favourites ----------------
-
-  suspend fun fetchFavourites(): Result<Set<String>> = withContext(Dispatchers.IO) {
-    if (!isConfigured) return@withContext Result.success(emptySet())
-    runCatching {
-      val deviceKey = preferencesStore.getOrCreateDeviceKey()
-      val resp = requireApi().getFavourites(
-        apiKey = supabaseAnonKey,
-        bearerToken = publicBearer(),
-        deviceKeyFilter = "eq.$deviceKey",
+      val eventRef = db.collection("download_events").document()
+      batch.set(
+        eventRef,
+        mapOf(
+          "projectId" to project.id,
+          "categorySlug" to project.categorySlug,
+          "downloadType" to safeType,
+          "userId" to uid,
+          "createdAt" to FieldValue.serverTimestamp(),
+        ),
       )
-      if (resp.isSuccessful) {
-        val ids = resp.body().orEmpty().map { it.projectId }.toSet()
-        preferencesStore.saveCachedFavourites(ids)
-        ids
-      } else {
-        throw IllegalStateException(parseError(resp, "Failed to load favourites"))
-      }
+      batch.commit().await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, projectPath)
+      Result.failure(e)
     }
   }
 
-  suspend fun setFavourite(projectId: String, favourite: Boolean): Result<Unit> =
-    withContext(Dispatchers.IO) {
-      if (!isConfigured) {
-        return@withContext Result.failure(IllegalStateException("Connect Supabase to save favourites."))
-      }
-      runCatching {
-        val deviceKey = preferencesStore.getOrCreateDeviceKey()
-        val resp = if (favourite) {
-          requireApi().addFavourite(
-            apiKey = supabaseAnonKey,
-            bearerToken = publicBearer(),
-            payload = FavouriteWriteDto(deviceKey = deviceKey, projectId = projectId),
-          )
-        } else {
-          requireApi().removeFavourite(
-            apiKey = supabaseAnonKey,
-            bearerToken = publicBearer(),
-            deviceKeyFilter = "eq.$deviceKey",
-            projectIdFilter = "eq.$projectId",
-          )
-        }
-        if (!resp.isSuccessful && !(favourite && resp.code() == 409)) {
-          throw IllegalStateException(parseError(resp, "Could not update favourite"))
-        }
-      }
-    }
+  // ---------------- Admin CRUD ----------------
 
-  // ---------------- Download Tracking ----------------
-
-  suspend fun recordDownload(projectId: String, type: String): Result<Long> =
-    withContext(Dispatchers.IO) {
-      if (!isConfigured) {
-        return@withContext Result.failure(IllegalStateException("Supabase is not configured."))
+  suspend fun saveProject(userId: String, draft: ProjectDraft): Result<String> {
+    var path = "projects"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId && isCurrentUserAdmin()) {
+        "Only the authorized admin ($MAJEDIFY_ADMIN_EMAIL) can save projects."
       }
-      runCatching {
-        val resp = requireApi().recordDownload(
-          apiKey = supabaseAnonKey,
-          bearerToken = publicBearer(),
-          request = RecordDownloadRequest(projectId = projectId, downloadType = type),
-        )
-        if (resp.isSuccessful) {
-          resp.body() ?: 0L
-        } else {
-          throw IllegalStateException(parseError(resp, "Could not record download"))
-        }
-      }
-    }
 
-  // ---------------- Admin Auth ----------------
-
-  suspend fun signInAdmin(email: String, password: String): Result<AdminSession> =
-    withContext(Dispatchers.IO) {
-      if (!isConfigured) {
-        return@withContext Result.failure(
-          IllegalStateException("Supabase is not configured yet. Add SUPABASE_URL and SUPABASE_ANON_KEY in AI Studio Secrets.")
-        )
-      }
-      val normalizedEmail = email.trim().lowercase()
-      if (normalizedEmail.isBlank() || password.isBlank()) {
-        return@withContext Result.failure(IllegalStateException("Email and password are required."))
-      }
-      if (!normalizedEmail.equals(authorizedAdminEmail, ignoreCase = true)) {
-        return@withContext Result.failure(
-          IllegalStateException("Access denied. Only the authorized admin account ($authorizedAdminEmail) can sign in.")
-        )
-      }
-      runCatching {
-        val resp = requireApi().signInWithPassword(
-          apiKey = supabaseAnonKey,
-          request = AuthLoginRequest(email = normalizedEmail, password = password),
-        )
-        if (!resp.isSuccessful) {
-          throw IllegalStateException(parseError(resp, "Admin sign-in failed"))
-        }
-        val body = resp.body() ?: throw IllegalStateException("Empty auth response")
-        if (body.accessToken.isBlank() || !body.user.email.equals(authorizedAdminEmail, ignoreCase = true)) {
-          throw IllegalStateException("This account is not authorized for admin access.")
-        }
-        val ttlMillis = (body.expiresIn.coerceAtLeast(300L) - 30L) * 1000L
-        AdminSession(
-          accessToken = body.accessToken,
-          userId = body.user.id,
-          email = body.user.email,
-          expiresAtMillis = System.currentTimeMillis() + ttlMillis,
-        )
-      }
-    }
-
-  suspend fun signOutAdmin(session: AdminSession?) = withContext(Dispatchers.IO) {
-    if (session != null && isConfigured) {
-      runCatching {
-        requireApi().signOut(
-          apiKey = supabaseAnonKey,
-          bearerToken = "Bearer ${session.accessToken}",
-        )
-      }
-    }
-  }
-
-  // ---------------- Admin Dashboard & CRUD ----------------
-
-  suspend fun fetchAllProjectsAdmin(session: AdminSession): Result<List<ProjectDto>> =
-    withContext(Dispatchers.IO) {
-      runCatching {
-        val resp = requireApi().getAllProjectsAdmin(
-          apiKey = supabaseAnonKey,
-          bearerToken = adminBearer(session),
-        )
-        if (resp.isSuccessful) {
-          resp.body().orEmpty()
-        } else {
-          throw IllegalStateException(parseError(resp, "Failed to load admin projects"))
-        }
-      }
-    }
-
-  suspend fun fetchDashboardStats(
-    session: AdminSession,
-    projects: List<ProjectDto>,
-  ): Result<DashboardStats> = withContext(Dispatchers.IO) {
-    runCatching {
-      val eventsResp = requireApi().getDownloadEventsAdmin(
-        apiKey = supabaseAnonKey,
-        bearerToken = adminBearer(session),
-      )
-      val events = if (eventsResp.isSuccessful) eventsResp.body().orEmpty() else emptyList()
-      val xmlCount = events.count { it.downloadType == "xml" }
-      val amCount = events.count { it.downloadType == "alight_motion" }
-      val byCategory = projects.groupBy { it.categorySlug }
-        .mapValues { (_, list) -> list.sumOf { it.downloadCount } }
-
-      DashboardStats(
-        totalProjects = projects.size,
-        publishedProjects = projects.count { it.isPublished },
-        totalDownloads = projects.sumOf { it.downloadCount },
-        xmlDownloads = xmlCount,
-        alightMotionOpens = amCount,
-        downloadsByCategory = byCategory,
-      )
-    }
-  }
-
-  suspend fun saveProject(session: AdminSession, draft: ProjectDraft): Result<ProjectDto> =
-    withContext(Dispatchers.IO) {
       val title = draft.title.trim()
-      if (title.isBlank()) {
-        return@withContext Result.failure(IllegalStateException("Project title is required."))
-      }
-      val thumb = draft.thumbnailUrl.trim()
-      val video = draft.previewVideoUrl.trim()
-      val xml = draft.xmlFileUrl.trim()
-      val amUrl = draft.alightMotionUrl.trim()
+      require(title.length in 1..140) { "Project title must be 1 to 140 characters." }
+      val desc = draft.description.trim()
+      require(desc.length <= 2000) { "Description must be 2000 characters or less." }
+      val categorySlug = draft.categorySlug.takeIf { it in DefaultCategories.validSlugs } ?: "other-effects"
 
+      val thumbUrl = draft.thumbnailUrl.trim()
+      val videoUrl = draft.previewVideoUrl.trim()
+      val xmlUrl = draft.xmlFileUrl.trim()
+      val amUrl = draft.alightMotionUrl.trim()
       listOf(
-        "Thumbnail URL" to thumb,
-        "Preview video URL" to video,
-        "XML file URL" to xml,
+        "Thumbnail URL" to thumbUrl,
+        "Preview video URL" to videoUrl,
+        "XML file URL" to xmlUrl,
         "Alight Motion link" to amUrl,
       ).forEach { (label, value) ->
         if (value.isNotBlank() && !isValidHttpsUrl(value)) {
-          return@withContext Result.failure(
-            IllegalStateException("$label must start with https://")
-          )
+          throw IllegalArgumentException("$label must start with https://")
         }
       }
 
-      val payload = ProjectWriteDto(
-        title = title,
-        description = draft.description.trim(),
-        categorySlug = draft.categorySlug,
-        thumbnailUrl = thumb,
-        previewVideoUrl = video,
-        xmlFileUrl = xml,
-        xmlFileName = draft.xmlFileName.trim().ifBlank { deriveFileNameFromUrl(xml) },
-        alightMotionUrl = amUrl,
-        isFeatured = draft.isFeatured,
-        isTrending = draft.isTrending,
-        isPublished = draft.isPublished,
+      val isCreate = draft.id.isNullOrBlank()
+      val docRef = if (isCreate) {
+        db.collection("projects").document()
+      } else {
+        db.collection("projects").document(draft.id)
+      }
+      path = docRef.path
+
+      val hasEmbeddedXml = draft.hasEmbeddedXml || !draft.pendingXmlContent.isNullOrBlank()
+      val commonFields = mutableMapOf<String, Any>(
+        "title" to title,
+        "description" to desc,
+        "categorySlug" to categorySlug,
+        "thumbnailUrl" to thumbUrl,
+        "thumbnailBase64" to draft.thumbnailBase64,
+        "previewVideoUrl" to videoUrl,
+        "xmlFileUrl" to xmlUrl,
+        "xmlFileName" to draft.xmlFileName.trim().take(180),
+        "hasEmbeddedXml" to hasEmbeddedXml,
+        "alightMotionUrl" to amUrl,
+        "featured" to draft.featured,
+        "trending" to draft.trending,
+        "published" to draft.published,
+        "updatedAt" to FieldValue.serverTimestamp(),
       )
 
-      runCatching {
-        val resp = if (draft.id.isNullOrBlank()) {
-          requireApi().createProject(
-            apiKey = supabaseAnonKey,
-            bearerToken = adminBearer(session),
-            project = payload,
-          )
-        } else {
-          requireApi().updateProject(
-            apiKey = supabaseAnonKey,
-            bearerToken = adminBearer(session),
-            idFilter = "eq.${draft.id}",
-            project = payload,
-          )
-        }
-        if (!resp.isSuccessful) {
-          throw IllegalStateException(parseError(resp, "Failed to save project"))
-        }
-        resp.body()?.firstOrNull()
-          ?: throw IllegalStateException("Saved project was not returned by Supabase.")
+      if (isCreate) {
+        commonFields["downloadCount"] = 0L
+        commonFields["authorUid"] = uid
+        commonFields["createdAt"] = FieldValue.serverTimestamp()
+        docRef.set(commonFields).await()
+      } else {
+        docRef.update(commonFields).await()
       }
-    }
 
-  suspend fun deleteProject(session: AdminSession, projectId: String): Result<Unit> =
-    withContext(Dispatchers.IO) {
-      runCatching {
-        val resp = requireApi().deleteProject(
-          apiKey = supabaseAnonKey,
-          bearerToken = adminBearer(session),
-          idFilter = "eq.$projectId",
-        )
-        if (!resp.isSuccessful) {
-          throw IllegalStateException(parseError(resp, "Failed to delete project"))
+      // Upload actual XML content into separated collection if admin picked a local .xml file
+      val pendingXml = draft.pendingXmlContent
+      if (!pendingXml.isNullOrBlank()) {
+        val xmlBytes = pendingXml.toByteArray(Charsets.UTF_8).size.toLong()
+        require(xmlBytes in 1L..750_000L && pendingXml.length <= 720_000) {
+          "XML file is too large for direct upload (max 700 KB). Use an HTTPS link instead."
+        }
+        val fileName = draft.xmlFileName.trim().ifBlank { "majedify_preset.xml" }.take(180)
+        db.collection("project_xmls").document(docRef.id).set(
+          mapOf(
+            "xmlContent" to pendingXml,
+            "fileName" to fileName,
+            "sizeBytes" to xmlBytes,
+            "published" to draft.published,
+            "authorUid" to uid,
+            "updatedAt" to FieldValue.serverTimestamp(),
+          ),
+        ).await()
+      } else if (!isCreate && draft.hasEmbeddedXml) {
+        // Keep embedded XML visibility synced with parent project's published flag
+        runCatching {
+          db.collection("project_xmls").document(docRef.id).update(
+            mapOf(
+              "published" to draft.published,
+              "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+          ).await()
         }
       }
+
+      Result.success(docRef.id)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.WRITE, path)
+      Result.failure(e)
     }
+  }
 
-  // ---------------- Storage Uploads (Validated) ----------------
+  suspend fun deleteProject(projectId: String): Result<Unit> {
+    val path = "projects/$projectId"
+    return try {
+      requireUserId()
+      check(isCurrentUserAdmin()) { "Only admin can delete projects." }
+      val batch = db.batch()
+      batch.delete(db.collection("projects").document(projectId))
+      batch.delete(db.collection("project_xmls").document(projectId))
+      batch.commit().await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.DELETE, path)
+      Result.failure(e)
+    }
+  }
 
-  suspend fun uploadXmlFile(session: AdminSession, uri: Uri): Result<UploadedAsset> =
-    uploadValidatedAsset(
-      session = session,
-      uri = uri,
-      bucket = "majedify-xml",
-      folder = "xml",
-      allowedExtensions = setOf("xml"),
-      defaultMime = "application/xml",
-      maxBytes = 10L * 1024L * 1024L,
-    )
+  // ---------------- Local File Reading & Compression ----------------
 
-  suspend fun uploadThumbnail(session: AdminSession, uri: Uri): Result<UploadedAsset> =
-    uploadValidatedAsset(
-      session = session,
-      uri = uri,
-      bucket = "majedify-media",
-      folder = "thumbnails",
-      allowedExtensions = setOf("jpg", "jpeg", "png", "webp"),
-      defaultMime = "image/jpeg",
-      maxBytes = 10L * 1024L * 1024L,
-    )
-
-  suspend fun uploadPreviewVideo(session: AdminSession, uri: Uri): Result<UploadedAsset> =
-    uploadValidatedAsset(
-      session = session,
-      uri = uri,
-      bucket = "majedify-media",
-      folder = "videos",
-      allowedExtensions = setOf("mp4", "webm", "mov"),
-      defaultMime = "video/mp4",
-      maxBytes = 50L * 1024L * 1024L,
-    )
-
-  private suspend fun uploadValidatedAsset(
-    session: AdminSession,
-    uri: Uri,
-    bucket: String,
-    folder: String,
-    allowedExtensions: Set<String>,
-    defaultMime: String,
-    maxBytes: Long,
-  ): Result<UploadedAsset> = withContext(Dispatchers.IO) {
+  suspend fun readXmlFromUri(uri: Uri): Result<PickedXmlFile> = withContext(Dispatchers.IO) {
     runCatching {
-      val displayName = queryDisplayName(uri) ?: "asset_${System.currentTimeMillis()}.${allowedExtensions.first()}"
-      val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-      val ext = safeName.substringAfterLast('.', "").lowercase()
-      val mimeType = contentResolver.getType(uri) ?: defaultMime
-
-      val extValid = ext in allowedExtensions ||
-        (bucket == "majedify-xml" && (mimeType.contains("xml", ignoreCase = true))) ||
-        (folder == "thumbnails" && mimeType.startsWith("image/")) ||
-        (folder == "videos" && mimeType.startsWith("video/"))
-
-      if (!extValid) {
-        throw IllegalStateException("Unsupported file type. Allowed: ${allowedExtensions.joinToString(", ")}")
+      val name = queryDisplayName(uri) ?: "majedify_preset.xml"
+      val safeName = name.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(160)
+      val lower = safeName.lowercase()
+      val mime = contentResolver.getType(uri).orEmpty().lowercase()
+      require(lower.endsWith(".xml") || mime.contains("xml")) {
+        "Please select a valid .xml file."
       }
-
       val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-        ?: throw IllegalStateException("Could not read the selected file.")
+        ?: throw IllegalStateException("Could not read selected XML file.")
+      require(bytes.isNotEmpty()) { "Selected XML file is empty." }
+      require(bytes.size <= 700_000) {
+        "XML file exceeds 700 KB direct upload limit. Paste a Google Drive/HTTPS link instead."
+      }
+      val content = bytes.toString(Charsets.UTF_8)
+      val finalName = if (lower.endsWith(".xml")) safeName else "$safeName.xml"
+      PickedXmlFile(fileName = finalName, xmlContent = content, sizeBytes = bytes.size.toLong())
+    }
+  }
 
-      if (bytes.isEmpty()) {
-        throw IllegalStateException("Selected file is empty.")
-      }
-      if (bytes.size > maxBytes) {
-        val maxMb = maxBytes / (1024L * 1024L)
-        throw IllegalStateException("File exceeds ${maxMb} MB limit.")
-      }
+  suspend fun compressThumbnailToBase64(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
+    runCatching {
+      val originalBytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        ?: throw IllegalStateException("Could not read selected image.")
+      val decoded = BitmapFactory.decodeByteArray(originalBytes, 0, originalBytes.size)
+        ?: throw IllegalStateException("Unsupported image format.")
 
-      val finalFileName = if (ext.isNotBlank()) safeName else "${safeName}.${allowedExtensions.first()}"
-      val objectPath = "$folder/${UUID.randomUUID()}_$finalFileName"
-      val uploadMime = when {
-        bucket == "majedify-xml" -> "application/xml"
-        else -> mimeType
+      val maxSide = 640
+      val scale = minOf(1f, maxSide.toFloat() / maxOf(decoded.width, decoded.height).toFloat())
+      val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
+      val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
+      val resized = if (scale < 1f) Bitmap.createScaledBitmap(decoded, targetW, targetH, true) else decoded
+
+      var quality = 80
+      var outBytes: ByteArray
+      do {
+        val baos = ByteArrayOutputStream()
+        resized.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+        outBytes = baos.toByteArray()
+        quality -= 12
+      } while (outBytes.size > 190_000 && quality >= 28)
+
+      if (resized !== decoded) resized.recycle()
+      decoded.recycle()
+
+      require(outBytes.size <= 210_000) {
+        "Image is too large even after compression. Try a smaller image or HTTPS URL."
       }
-      val body = bytes.toRequestBody(uploadMime.toMediaTypeOrNull())
-      val resp = requireApi().uploadObject(
-        apiKey = supabaseAnonKey,
-        bearerToken = adminBearer(session),
-        contentType = uploadMime,
-        bucket = bucket,
-        objectPath = objectPath,
-        fileBody = body,
-      )
-      if (!resp.isSuccessful) {
-        throw IllegalStateException(parseError(resp, "Upload failed"))
-      }
-      UploadedAsset(
-        publicUrl = "$supabaseUrl/storage/v1/object/public/$bucket/$objectPath",
-        fileName = finalFileName,
-      )
+      Base64.encodeToString(outBytes, Base64.NO_WRAP)
     }
   }
 
@@ -475,14 +410,6 @@ class MajedifyRepository(
         if (cursor.moveToFirst()) cursor.getString(0) else null
       }
     }.getOrNull()
-
-  private fun deriveFileNameFromUrl(url: String): String {
-    if (url.isBlank()) return ""
-    return runCatching {
-      val path = URI(url).path ?: ""
-      path.substringAfterLast('/').ifBlank { "majedify_preset.xml" }
-    }.getOrDefault("majedify_preset.xml")
-  }
 
   companion object {
     fun isValidHttpsUrl(url: String): Boolean {

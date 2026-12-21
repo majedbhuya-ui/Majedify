@@ -13,7 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import com.example.data.model.ProjectDto
+import com.example.data.model.Project
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.ProjectCard
 import com.example.ui.i18n.AppStrings
@@ -24,7 +24,7 @@ import com.example.ui.viewmodel.MajedifyUiState
 @Composable
 fun FavouritesScreen(
   uiState: MajedifyUiState,
-  onProjectClick: (ProjectDto) -> Unit,
+  onProjectClick: (Project) -> Unit,
   onToggleFavourite: (String) -> Unit,
   onBrowseClick: () -> Unit,
   modifier: Modifier = Modifier,

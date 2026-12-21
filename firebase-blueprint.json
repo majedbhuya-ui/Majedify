@@ -1,0 +1,84 @@
+{
+  "entities": {
+    "Project": {
+      "title": "Project",
+      "description": "An Alight Motion video editing preset project published by the Majedify admin.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "description": "Project title (1-140 chars)." },
+        "description": { "type": "string", "description": "Project description (0-2000 chars)." },
+        "categorySlug": { "type": "string", "enum": ["shake-effect", "velocity", "lyrics", "trending", "presets", "transitions", "other-effects"] },
+        "thumbnailUrl": { "type": "string", "description": "Optional HTTPS URL for project thumbnail." },
+        "thumbnailBase64": { "type": "string", "description": "Optional compressed JPEG base64 thumbnail uploaded directly from device." },
+        "previewVideoUrl": { "type": "string", "description": "Optional HTTPS URL for preview video." },
+        "xmlFileUrl": { "type": "string", "description": "Optional external HTTPS URL for XML preset download." },
+        "xmlFileName": { "type": "string", "description": "Display filename for the XML preset file." },
+        "hasEmbeddedXml": { "type": "boolean", "description": "Whether raw XML file content is stored inside /project_xmls/{projectId}." },
+        "alightMotionUrl": { "type": "string", "description": "Official Alight Motion project import share link." },
+        "featured": { "type": "boolean", "description": "Whether project appears in Featured rail." },
+        "trending": { "type": "boolean", "description": "Whether project appears in Trending rail." },
+        "published": { "type": "boolean", "description": "Whether viewers can see this project." },
+        "downloadCount": { "type": "integer", "description": "Total real XML downloads and Alight Motion imports." },
+        "authorUid": { "type": "string", "description": "UID of the admin author." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["title", "description", "categorySlug", "featured", "trending", "published", "downloadCount", "authorUid", "createdAt", "updatedAt"]
+    },
+    "ProjectXml": {
+      "title": "ProjectXml",
+      "description": "Raw Alight Motion XML preset file uploaded directly by the admin.",
+      "type": "object",
+      "properties": {
+        "xmlContent": { "type": "string", "description": "Raw UTF-8 XML file text (<= 700KB)." },
+        "fileName": { "type": "string", "description": "Original .xml file name." },
+        "sizeBytes": { "type": "integer", "description": "Size of XML content in bytes." },
+        "published": { "type": "boolean", "description": "Matches parent project published visibility." },
+        "authorUid": { "type": "string", "description": "UID of the admin uploader." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["xmlContent", "fileName", "sizeBytes", "published", "authorUid", "updatedAt"]
+    },
+    "Favourite": {
+      "title": "Favourite",
+      "description": "A user's saved favourite project reference.",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string", "description": "Referenced project document ID." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["projectId", "createdAt"]
+    },
+    "DownloadEvent": {
+      "title": "DownloadEvent",
+      "description": "Append-only analytics record for each XML download or Alight Motion import.",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string", "description": "Referenced project document ID." },
+        "categorySlug": { "type": "string", "description": "Category slug snapshot for analytics." },
+        "downloadType": { "type": "string", "enum": ["xml", "alight_motion"] },
+        "userId": { "type": "string", "description": "UID of the user who triggered the download." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["projectId", "categorySlug", "downloadType", "userId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/Project" },
+      "description": "Published Alight Motion preset projects (publicly readable by signed-in users; admin-only writes)."
+    },
+    "/project_xmls/{projectId}": {
+      "schema": { "$ref": "#/entities/ProjectXml" },
+      "description": "Raw uploaded XML file content separated from list feed for fast loading."
+    },
+    "/users/{userId}/favourites/{projectId}": {
+      "schema": { "$ref": "#/entities/Favourite" },
+      "description": "Per-user isolated saved preset favourites."
+    },
+    "/download_events/{eventId}": {
+      "schema": { "$ref": "#/entities/DownloadEvent" },
+      "description": "Append-only download event analytics (readable only by admin)."
+    }
+  }
+}

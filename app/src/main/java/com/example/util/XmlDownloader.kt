@@ -15,8 +15,48 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
+import java.io.File
 
 object XmlDownloader {
+
+  suspend fun saveXmlContentToDevice(
+    context: Context,
+    xmlContent: String,
+    preferredFileName: String,
+    onProgress: (Int) -> Unit,
+  ): Result<String> = withContext(Dispatchers.IO) {
+    val safeName = sanitizeXmlFileName(preferredFileName)
+    runCatching {
+      onProgress(35)
+      val bytes = xmlContent.toByteArray(Charsets.UTF_8)
+      require(bytes.isNotEmpty()) { "XML content is empty." }
+
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+          put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+          put(MediaStore.Downloads.MIME_TYPE, "application/xml")
+          put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Majedify")
+          put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+          ?: throw IllegalStateException("Could not create XML file in Downloads.")
+        resolver.openOutputStream(itemUri)?.use { out ->
+          out.write(bytes)
+          out.flush()
+        } ?: throw IllegalStateException("Could not write XML file to Downloads.")
+        values.clear()
+        values.put(MediaStore.Downloads.IS_PENDING, 0)
+        resolver.update(itemUri, values, null, null)
+      } else {
+        val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Majedify")
+        if (!dir.exists()) dir.mkdirs()
+        File(dir, safeName).writeBytes(bytes)
+      }
+      onProgress(100)
+      safeName
+    }
+  }
 
   suspend fun downloadXmlToDevice(
     context: Context,
